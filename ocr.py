@@ -1,7 +1,7 @@
 import easyocr
 import pymupdf
 
-reader = easyocr.Reader(['ru', 'en']) 
+reader = easyocr.Reader(['ru', 'en'], gpu=True)  
 
 def get_img_from_PDF(pdf_path):
     """Extract images from a PDF."""
