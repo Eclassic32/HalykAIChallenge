@@ -60,13 +60,14 @@ def print_results(results, name="Results"):
         for phrase in matches:
             print(f"  ✓ {phrase}")
 
-def search_pdfs(pdf_files, phrases):
+def search_pdfs(pdf_files, phrases, enable_ocr=True):
     results = []
     for pdf in pdf_files:
         sys.stdout.write("\r" + f"Scanning: {pdf.name}" + " " * 10)
 
         text = extract_text(pdf)
-        text += " ".join(ocr.OCR_image(img) for img in ocr.get_img_from_PDF(pdf))
+        if enable_ocr:
+            text += " ".join(ocr.OCR_image(img) for img in ocr.get_img_from_PDF(pdf))
 
         matches = find_matches(text, phrases)
 
@@ -81,7 +82,7 @@ def init_files(pdf_folder):
         print("No PDF files found.")
         return
 
-    bad_files = search_pdfs(pdf_files, BAD_FILES_PHRASES)
+    bad_files = search_pdfs(pdf_files, BAD_FILES_PHRASES, False)
     print_results(bad_files, name="Bad Files")
     for pdf, _ in bad_files:
         pdf_files.remove(Path(pdf_folder) / pdf)
