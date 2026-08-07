@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pymupdf
 
+import ocr
+
 # ==========================
 # Configuration
 # ==========================
@@ -10,7 +12,7 @@ import pymupdf
 PDF_FOLDER = r"./documents"
 
 MAIN_PHRASES = [
-    "ACC-7802",
+    "Taraz Cement",
 ]
 
 BAD_FILES_PHRASES = [
@@ -64,6 +66,8 @@ def search_pdfs(pdf_files, phrases):
         sys.stdout.write("\r" + f"Scanning: {pdf.name}" + " " * 10)
 
         text = extract_text(pdf)
+        text += " ".join(ocr.OCR_image(img) for img in ocr.get_img_from_PDF(pdf))
+
         matches = find_matches(text, phrases)
 
         if matches:
