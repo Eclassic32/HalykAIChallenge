@@ -3,3 +3,5 @@ CASE.*
 ground_truth.json
 master_ledger_2025.csv
 master_ledger_2025.xlsx
+.venv
+venv
