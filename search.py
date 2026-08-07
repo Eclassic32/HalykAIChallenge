@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-import pymupdf  # PyMuPDF
+import pymupdf
 
 # ==========================
 # Configuration
@@ -9,8 +9,11 @@ import pymupdf  # PyMuPDF
 
 PDF_FOLDER = r"C:\Users\pc\Downloads\agentic-bank-public\documents"
 
-KEY_PHRASES = [
+MAIN_PHRASES = [
     "ACC-7802",
+]
+
+BAD_FILES_PHRASES = [
     "НЕДЕЙСТВУЮЩАЯ РЕДАКЦИЯ"
 ]
 
@@ -68,15 +71,26 @@ def search_pdfs(pdf_files, phrases):
 
     return results
 
-def main():
+def init_files():
     pdf_files = list(Path(PDF_FOLDER).glob("*.pdf"))
-
     if not pdf_files:
         print("No PDF files found.")
         return
 
-    results = search_pdfs(pdf_files, KEY_PHRASES)
-    print_results(results)
+    bad_files = search_pdfs(pdf_files, BAD_FILES_PHRASES)
+    # print_results(bad_files, name="Bad Files")
+    for pdf, _ in bad_files:
+        pdf_files.remove(pdf)
+
+    return pdf_files
+
+def main():
+    pdf_files = init_files()
+    if not pdf_files:
+        return
+
+    results = search_pdfs(pdf_files, MAIN_PHRASES)
+    print_results(results, name="Matching PDFs")
 
 
 if __name__ == "__main__":
