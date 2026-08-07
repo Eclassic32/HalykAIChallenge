@@ -8,11 +8,11 @@ def save_ocr_values_to_txt():
     pdf_files = list(Path(PDF_FOLDER).glob("*.pdf"))
 
     for pdf in pdf_files:
-        sys.stdout.write("\r" + f"Scanning: {pdf.name}" + " " * 10)
+        print("\r" + f"Scanning: {pdf.name}" + " " * 10)
         images = ocr.get_img_from_PDF(pdf)
-        ocr_text = ocr.OCR_image(image for image in images)
-
-        print(ocr_text)
+        for image in images:
+            ocr_text = ocr.OCR_image(image)
+            print(ocr_text)
 
 def main():
     save_ocr_values_to_txt()
