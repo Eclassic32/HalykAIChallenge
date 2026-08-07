@@ -7,7 +7,7 @@ import pymupdf
 # Configuration
 # ==========================
 
-PDF_FOLDER = r"C:\Users\pc\Downloads\agentic-bank-public\documents"
+PDF_FOLDER = r"\documents"
 
 MAIN_PHRASES = [
     "ACC-7802",
@@ -71,8 +71,8 @@ def search_pdfs(pdf_files, phrases):
 
     return results
 
-def init_files():
-    pdf_files = list(Path(PDF_FOLDER).glob("*.pdf"))
+def init_files(pdf_folder):
+    pdf_files = list(Path(pdf_folder).glob("*.pdf"))
     if not pdf_files:
         print("No PDF files found.")
         return
@@ -85,7 +85,7 @@ def init_files():
     return pdf_files
 
 def main():
-    pdf_files = init_files()
+    pdf_files = init_files(PDF_FOLDER)
     if not pdf_files:
         return
 
