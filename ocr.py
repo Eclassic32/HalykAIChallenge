@@ -1,7 +1,7 @@
 import easyocr
 import pymupdf
 
-reader = easyocr.Reader(['ru', 'en'], gpu=True)  
+reader = easyocr.Reader(['ru', 'en'], gpu=True) 
 
 def get_img_from_PDF(pdf_path):
     """Extract images from a PDF."""
@@ -22,9 +22,12 @@ def get_img_from_PDF(pdf_path):
 
 def OCR_image(image_bytes):
     """Perform OCR on an image and return the extracted text."""
-    try:
-        result = reader.readtext(image_bytes, detail=0)
-        return " ".join(result)
-    except Exception as e:
-        print(f"Error performing OCR: {e}")
-        return ""
+    if image_bytes:
+        try:
+            result = reader.readtext(image_bytes, detail=0)
+            return " ".join(result)
+        except Exception as e:
+            print(f"Error performing OCR: {e}")
+            return ""
+        
+    return ""
