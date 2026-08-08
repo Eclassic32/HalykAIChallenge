@@ -24,7 +24,7 @@ CASE_SENSITIVE = False
 # ==========================
 
 
-def extract_text(pdf_path):
+def extract_text_from_pdf(pdf_path):
     """Extract all text from a PDF."""
     text = []
 
@@ -59,13 +59,15 @@ def print_results(results, name="Results"):
         print(f"\n{PDF_FOLDER}/{filename}")
         for phrase in matches:
             print(f"  ✓ {phrase}")
+    print("\n" + "=" * 60)
+    
 
 def search_pdfs(pdf_files, phrases, enable_ocr=True):
     results = []
     for pdf in pdf_files:
         sys.stdout.write("\r" + f"Scanning: {pdf.name}" + " " * 10)
 
-        text = extract_text(pdf)
+        text = extract_text_from_pdf(pdf)
         if enable_ocr:
             text += " ".join(ocr.OCR_image(img) for img in ocr.get_img_from_PDF(pdf))
 
@@ -73,6 +75,25 @@ def search_pdfs(pdf_files, phrases, enable_ocr=True):
 
         if matches:
             results.append((pdf.name, matches))
+
+    return results
+
+def search_txt_files(txt_files, phrases):
+    results = []
+    for txt in txt_files:
+        sys.stdout.write("\r" + f"Scanning: {txt.name}" + " " * 10)
+
+        try:
+            with open(txt, "r", encoding="utf-8") as f:
+                text = f.read()
+        except Exception as e:
+            print(f"Error reading {txt.name}: {e}")
+            continue
+
+        matches = find_matches(text, phrases)
+
+        if matches:
+            results.append((txt.name, matches))
 
     return results
 
