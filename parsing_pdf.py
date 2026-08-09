@@ -7,12 +7,9 @@ from pathlib import Path
 PDF_FOLDER = r"./documents"
 OUTPUT_FOLDER = Path("parsed")
 
-# MAIN_PHRASES = [
-#     "Taraz Cement",
-# ]
-
 BAD_FILES_PHRASES = [
-    "НЕДЕЙСТВУЮЩАЯ РЕДАКЦИЯ"
+    "НЕДЕЙСТВУЮЩАЯ РЕДАКЦИЯ",
+    "НЕ ЯВЛЯЕТСЯ ОКОНЧАТЕЛЬНОЙ ПОЗИЦИЕЙ АУДИТОРА"
 ]
 
 def parse_ocr_to_txt(pdf):
