@@ -31,6 +31,11 @@ TEAM_NAME = "Apophis"
 CONTACT_EMAIL = "Amir.asanov04@gmail.com"
 MODEL_NAME_FOR_SUBMISSION = "gemini-3-flash-preview"
 
+# Схема ответа собирается динамически под конкретного заёмщика (см.
+# build_response_schema) — у разных заёмщиков разное число пунктов и разная
+# нумерация (например, "5.1-5.3" вместо "6.1-6.3", или "6.1-6.4"), это видно
+# из фактических ключей в submission_template.json, а не что-то, что можно
+# захардкодить одним списком на всех.
 _covenant_cell_schema = {
     "type": "OBJECT",
     "properties": {
@@ -97,6 +102,7 @@ def docs_for_account(index: dict, account_id: str) -> list[dict]:
     for fname, meta in index.items():
         if account_id in meta.get("accounts", []):
             docs.append({"filename": fname, **meta})
+    # договоры и KYC — вперёд, потом аудит, потом прочее
     order = {"loan_agreement": 0, "kyc_dossier": 1, "audit_note": 2, "other": 3}
     docs.sort(key=lambda d: order.get(d["doc_type"], 9))
     return docs
@@ -134,16 +140,25 @@ def process_scenario(scenario_id: str, account_id: str, covenant_keys, index: di
     if not docs:
         print(f"  ВНИМАНИЕ: для {scenario_id} ({account_id}) не найдено ни одного документа!")
 
-    context = build_context(scenario_id, account_id, docs, ledger)
     keys_str = ", ".join(covenant_keys)
+    schema = build_response_schema(covenant_keys)
+    context = build_context(scenario_id, account_id, docs, ledger)
 
-    raw = ai.chat(
-        prompt=context + f"\n\nЗаполни ответ по инструкции для пунктов: {keys_str}.",
-        system=SYSTEM_PROMPT,
-        temperature=0,
-        max_tokens=4096,
-        response_schema=build_response_schema(covenant_keys),
-    )
+    for max_tokens in (16384, 32768):  # если первого бюджета не хватило — пробуем больше
+        try:
+            raw = ai.chat(
+                prompt=context + f"\n\nЗаполни ответ по инструкции для пунктов: {keys_str}.",
+                system=SYSTEM_PROMPT,
+                temperature=0,
+                max_tokens=max_tokens,
+                response_schema=schema,
+            )
+            break
+        except ai.TruncatedResponse as e:
+            print(f"  {e} Повторяю с большим бюджетом...")
+    else:
+        print(f"  Не удалось получить полный ответ для {scenario_id} даже с увеличенным бюджетом.")
+        return {}
 
     try:
         return parse_llm_json(raw)
@@ -168,6 +183,8 @@ def main():
 
     index = load_index()
 
+    # Если submission.json уже существует (например, от прерванного запуска),
+    # продолжаем с того места, а не начинаем заново.
     if OUTPUT_PATH.exists():
         with open(OUTPUT_PATH, "r", encoding="utf-8") as f:
             submission = json.load(f)
@@ -195,6 +212,7 @@ def main():
     try:
         for i, scenario_id in enumerate(scenario_ids, 1):
             if is_complete(scenario_id):
+                # уже посчитано и полностью заполнено в прошлый раз — не тратим токены повторно
                 print(f"[{i}/{len(scenario_ids)}] {scenario_id} — уже готово, пропуск")
                 continue
 
@@ -223,6 +241,7 @@ def main():
                     cells[covenant_key] = {"status": None, "actual": None, "evidence_txn_id": None}
             submission["answers"][scenario_id] = cells
 
+            # сохраняем после каждого заёмщика — не потеряем прогресс
             save_submission(submission)
 
     except ai.AllKeysExhausted as e:

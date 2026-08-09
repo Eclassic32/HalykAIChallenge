@@ -14,6 +14,8 @@ import search
 load_dotenv()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+# Несколько ключей: GEMINI_API_KEYS=key1,key2,key3 в .env (через запятую).
+# Если задан только GEMINI_API_KEY — используется он один.
 _raw_keys = os.environ.get("GEMINI_API_KEYS", "")
 GEMINI_API_KEYS = [k.strip() for k in _raw_keys.split(",") if k.strip()] or (
     [GEMINI_API_KEY] if GEMINI_API_KEY else []
@@ -26,6 +28,10 @@ _current_key_index = 0
 
 class AllKeysExhausted(RuntimeError):
     """Все доступные API-ключи упёрлись в квоту (429)."""
+
+
+class TruncatedResponse(RuntimeError):
+    """Ответ модели оборван по max_output_tokens (thinking + ответ не уместились)."""
 
 
 def get_clients():
@@ -137,7 +143,15 @@ def chat(prompt: str, files=None, system: str = None,
                 contents=user_content,
                 config=config,
             )
-            _current_key_index = idx 
+            _current_key_index = idx  # запоминаем рабочий ключ на будущее
+
+            finish_reason = getattr(response.candidates[0], "finish_reason", None)
+            if finish_reason is not None and str(finish_reason).upper().endswith("MAX_TOKENS"):
+                raise TruncatedResponse(
+                    f"Ответ модели обрублен по лимиту max_tokens={max_tokens} "
+                    f"(думание + ответ не уместились). Увеличьте max_tokens в вызове chat()."
+                )
+
             return response.text
         except ClientError as e:
             is_quota_error = getattr(e, "code", None) == 429 or "RESOURCE_EXHAUSTED" in str(e)
