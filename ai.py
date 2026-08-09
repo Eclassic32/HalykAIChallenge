@@ -1,3 +1,7 @@
+"""Единая точка входа к LLM для проекта: chat(prompt, files=...).
+
+Backend — Google Gemini API.
+"""
 import os
 from pathlib import Path
 
@@ -42,7 +46,7 @@ def extract_pdf_text(path: Path) -> str:
     """Сначала пробуем текстовый слой pymupdf, если пусто/мало — докидываем OCR."""
     text = search.extract_text_from_pdf(path)
 
-    if len(text.strip()) < 20: 
+    if len(text.strip()) < 20:  # похоже на скан без текстового слоя
         images = ocr.get_img_from_PDF(path)
         ocr_text = " ".join(ocr.OCR_image(img) for img in images)
         text = f"{text}\n{ocr_text}".strip()
@@ -90,11 +94,15 @@ def _build_user_content(prompt: str, files) -> str:
 # ---------------------------------------------------------------------------
 
 def chat(prompt: str, files=None, system: str = None,
-         temperature: float = 0, max_tokens: int = 2048) -> str:
+         temperature: float = 0, max_tokens: int = 2048, response_schema=None) -> str:
     """Отправляет промпт (+ содержимое файлов) в Gemini и возвращает текст ответа.
 
     files — список путей к .pdf/.csv/.txt файлам, чьё содержимое будет
     вставлено в промпт перед вопросом пользователя.
+
+    response_schema — если задан (dict в формате Gemini Schema или Pydantic-
+    модель), Gemini гарантированно вернёт JSON строго этой структуры —
+    формат ответа при этом невозможен в принципе, а не "по инструкции".
 
     Если у текущего ключа кончилась квота (429 RESOURCE_EXHAUSTED),
     автоматически пробует следующий ключ из GEMINI_API_KEYS. Если исчерпаны
@@ -107,12 +115,17 @@ def chat(prompt: str, files=None, system: str = None,
     clients = get_clients()
     user_content = _build_user_content(prompt, files)
 
-    config = types.GenerateContentConfig(
+    config_kwargs = dict(
         temperature=temperature,
         max_output_tokens=max_tokens,
     )
     if system:
-        config.system_instruction = system
+        config_kwargs["system_instruction"] = system
+    if response_schema is not None:
+        config_kwargs["response_mime_type"] = "application/json"
+        config_kwargs["response_schema"] = response_schema
+
+    config = types.GenerateContentConfig(**config_kwargs)
 
     n = len(clients)
     last_error = None

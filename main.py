@@ -31,6 +31,25 @@ TEAM_NAME = "Apophis"
 CONTACT_EMAIL = "Amir.asanov04@gmail.com"
 MODEL_NAME_FOR_SUBMISSION = "gemini-3-flash-preview"
 
+_covenant_cell_schema = {
+    "type": "OBJECT",
+    "properties": {
+        "status": {"type": "STRING", "enum": ["COMPLIANT", "BREACH"]},
+        "actual": {"type": "NUMBER"},
+        "evidence_txn_id": {"type": "STRING", "nullable": True},
+    },
+    "required": ["status", "actual", "evidence_txn_id"],
+}
+
+
+def build_response_schema(covenant_keys) -> dict:
+    return {
+        "type": "OBJECT",
+        "properties": {key: _covenant_cell_schema for key in covenant_keys},
+        "required": list(covenant_keys),
+    }
+
+
 SYSTEM_PROMPT = """Ты — финансовый аналитик банка. Тебе даны все документы, \
 относящиеся к одному заёмщику (кредитный договор с финансовыми ковенантами, \
 KYC-досье со списком связанных сторон, аудиторские записки), а также его \
@@ -40,7 +59,13 @@ KYC-досье со списком связанных сторон, аудито
 истины, если в тексте сказано, что они предварительные/черновые/отменены, \
 если только более авторитетный документ прямо не подтверждает их позицию.
 
-Для каждого пункта (6.1, 6.2, 6.3) определи:
+Номер и количество пунктов финансовых ковенантов у разных заёмщиков могут \
+отличаться (например, статья с ковенантами может называться "Статья 5" или \
+"Статья 6", пунктов может быть 3 или 4) — ориентируйся на точный список \
+пунктов, который тебе передан в запросе, а не на номера из других известных \
+тебе договоров.
+
+Для каждого запрошенного пункта определи:
 - status: "COMPLIANT" если условие ковенанта соблюдено, "BREACH" если нарушено.
 - actual: фактическое значение показателя, который ограничивает ковенант — \
 ВСЕГДА положительное число (расходы по модулю), с точностью до 2 знаков после \
@@ -48,13 +73,6 @@ KYC-досье со списком связанных сторон, аудито
 - evidence_txn_id: ID ЕДИНСТВЕННОЙ транзакции, которая определяет вердикт \
 (её переклассификация/включение/исключение меняет статус) — или null, если \
 результат определяется агрегатом/коэффициентом, а не одной транзакцией.
-
-Отвечай СТРОГО в формате JSON, без markdown, без пояснений вне JSON:
-{
-  "6.1": {"status": "...", "actual": 0.0, "evidence_txn_id": null},
-  "6.2": {"status": "...", "actual": 0.0, "evidence_txn_id": null},
-  "6.3": {"status": "...", "actual": 0.0, "evidence_txn_id": null}
-}
 """
 
 
@@ -111,18 +129,20 @@ def parse_llm_json(raw: str) -> dict:
     return json.loads(raw)
 
 
-def process_scenario(scenario_id: str, account_id: str, index: dict, ledger: pd.DataFrame) -> dict:
+def process_scenario(scenario_id: str, account_id: str, covenant_keys, index: dict, ledger: pd.DataFrame) -> dict:
     docs = docs_for_account(index, account_id)
     if not docs:
         print(f"  ВНИМАНИЕ: для {scenario_id} ({account_id}) не найдено ни одного документа!")
 
     context = build_context(scenario_id, account_id, docs, ledger)
+    keys_str = ", ".join(covenant_keys)
 
     raw = ai.chat(
-        prompt=context + "\n\nЗаполни JSON по инструкции для пунктов 6.1, 6.2, 6.3.",
+        prompt=context + f"\n\nЗаполни ответ по инструкции для пунктов: {keys_str}.",
         system=SYSTEM_PROMPT,
         temperature=0,
         max_tokens=4096,
+        response_schema=build_response_schema(covenant_keys),
     )
 
     try:
@@ -162,9 +182,19 @@ def main():
 
     scenario_ids = list(template["answers"].keys())
 
+    def is_complete(scenario_id: str) -> bool:
+        existing = submission["answers"].get(scenario_id)
+        if not existing:
+            return False
+        needed_keys = template["answers"][scenario_id].keys()
+        return all(
+            key in existing and existing[key].get("status") is not None
+            for key in needed_keys
+        )
+
     try:
         for i, scenario_id in enumerate(scenario_ids, 1):
-            if scenario_id in submission["answers"]:
+            if is_complete(scenario_id):
                 print(f"[{i}/{len(scenario_ids)}] {scenario_id} — уже готово, пропуск")
                 continue
 
@@ -177,7 +207,8 @@ def main():
                 save_submission(submission)
                 continue
 
-            result = process_scenario(scenario_id, account_id, index, ledger)
+            covenant_keys = list(template["answers"][scenario_id].keys())
+            result = process_scenario(scenario_id, account_id, covenant_keys, index, ledger)
 
             cells = {}
             for covenant_key in template["answers"][scenario_id].keys():
