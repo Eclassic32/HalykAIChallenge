@@ -12,7 +12,8 @@ import ocr
 PDF_FOLDER = r"./documents"
 
 MAIN_PHRASES = [
-    "Taraz Cement",
+    "TELE-4471",
+
 ]
 
 BAD_FILES_PHRASES = [
@@ -105,7 +106,7 @@ def init_files(pdf_folder):
         return
 
     bad_files = search_pdfs(pdf_files, BAD_FILES_PHRASES, False)
-    print_results(bad_files, name="Bad Files")
+    # print_results(bad_files, name="Bad Files")
     for pdf, _ in bad_files:
         pdf_files.remove(Path(pdf_folder) / pdf)
 

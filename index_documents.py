@@ -13,7 +13,7 @@ import ai
 DOCUMENTS_DIR = Path("documents")
 OUTPUT_PATH = Path("parsed/documents_index.json")
 
-ACCOUNT_RE = re.compile(r"ACC-\d{4,6}")
+ACCOUNT_RE = re.compile(r"(?:ACC|TELE)-\d{4,6}")
 
 # Классификация по характерным маркерам в тексте документа.
 # Порядок важен: более специфичные маркеры проверяются раньше.
