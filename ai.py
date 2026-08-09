@@ -24,6 +24,7 @@ GEMINI_MODEL_NAME = os.environ.get("GEMINI_MODEL_NAME", "gemini-3-flash-preview"
 
 _clients = None
 _current_key_index = 0
+_clients_lock = __import__("threading").Lock()
 
 
 class AllKeysExhausted(RuntimeError):
@@ -37,10 +38,12 @@ class TruncatedResponse(RuntimeError):
 def get_clients():
     global _clients
     if _clients is None:
-        if not GEMINI_API_KEYS:
-            raise RuntimeError("Ни один GEMINI_API_KEY / GEMINI_API_KEYS не задан в .env")
-        from google import genai
-        _clients = [genai.Client(api_key=k) for k in GEMINI_API_KEYS]
+        with _clients_lock:
+            if _clients is None:  # double-checked locking — на случай гонки потоков
+                if not GEMINI_API_KEYS:
+                    raise RuntimeError("Ни один GEMINI_API_KEY / GEMINI_API_KEYS не задан в .env")
+                from google import genai
+                _clients = [genai.Client(api_key=k) for k in GEMINI_API_KEYS]
     return _clients
 
 
@@ -100,19 +103,23 @@ def _build_user_content(prompt: str, files) -> str:
 # ---------------------------------------------------------------------------
 
 def chat(prompt: str, files=None, system: str = None,
-         temperature: float = 0, max_tokens: int = 2048, response_schema=None) -> str:
+         temperature: float = 0, max_tokens: int = 2048, response_schema=None,
+         key_index: int = None) -> str:
     """Отправляет промпт (+ содержимое файлов) в Gemini и возвращает текст ответа.
 
     files — список путей к .pdf/.csv/.txt файлам, чьё содержимое будет
     вставлено в промпт перед вопросом пользователя.
 
     response_schema — если задан (dict в формате Gemini Schema или Pydantic-
-    модель), Gemini гарантированно вернёт JSON строго этой структуры —
-    формат ответа при этом невозможен в принципе, а не "по инструкции".
+    модель), Gemini гарантированно вернёт JSON строго этой структуры.
 
-    Если у текущего ключа кончилась квота (429 RESOURCE_EXHAUSTED),
-    автоматически пробует следующий ключ из GEMINI_API_KEYS. Если исчерпаны
-    все — поднимает AllKeysExhausted.
+    key_index — с какого ключа из GEMINI_API_KEYS начинать (для параллельных
+    вызовов из разных потоков — каждый поток передаёт свой индекс, чтобы не
+    толкаться на одном ключе). Если не задан — используется общий "последний
+    рабочий" индекс (обычное последовательное использование).
+
+    Если у ключа кончилась квота (429 RESOURCE_EXHAUSTED), автоматически
+    пробует следующий по кругу. Если исчерпаны все — поднимает AllKeysExhausted.
     """
     global _current_key_index
     from google.genai import types
@@ -134,16 +141,18 @@ def chat(prompt: str, files=None, system: str = None,
     config = types.GenerateContentConfig(**config_kwargs)
 
     n = len(clients)
+    start = _current_key_index if key_index is None else (key_index % n)
     last_error = None
     for attempt in range(n):
-        idx = (_current_key_index + attempt) % n
+        idx = (start + attempt) % n
         try:
             response = clients[idx].models.generate_content(
                 model=GEMINI_MODEL_NAME,
                 contents=user_content,
                 config=config,
             )
-            _current_key_index = idx  # запоминаем рабочий ключ на будущее
+            if key_index is None:
+                _current_key_index = idx  # запоминаем рабочий ключ на будущее
 
             finish_reason = getattr(response.candidates[0], "finish_reason", None)
             if finish_reason is not None and str(finish_reason).upper().endswith("MAX_TOKENS"):

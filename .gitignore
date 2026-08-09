@@ -1,10 +1,10 @@
-documents
 CASE.*
 ground_truth.json
-*master_ledger_2025*
 .venv
 venv
 __pycache__
 *.pyc
 parsed
 .env
+submission*
+!submission_template.json

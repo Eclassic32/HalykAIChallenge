@@ -135,7 +135,8 @@ def parse_llm_json(raw: str) -> dict:
     return json.loads(raw)
 
 
-def process_scenario(scenario_id: str, account_id: str, covenant_keys, index: dict, ledger: pd.DataFrame) -> dict:
+def process_scenario(scenario_id: str, account_id: str, covenant_keys, index: dict,
+                      ledger: pd.DataFrame, key_index: int = None) -> dict:
     docs = docs_for_account(index, account_id)
     if not docs:
         print(f"  ВНИМАНИЕ: для {scenario_id} ({account_id}) не найдено ни одного документа!")
@@ -152,6 +153,7 @@ def process_scenario(scenario_id: str, account_id: str, covenant_keys, index: di
                 temperature=0,
                 max_tokens=max_tokens,
                 response_schema=schema,
+                key_index=key_index,
             )
             break
         except ai.TruncatedResponse as e:
@@ -173,7 +175,25 @@ def save_submission(submission: dict):
         json.dump(submission, f, ensure_ascii=False, indent=2)
 
 
+def cells_from_result(template: dict, scenario_id: str, result: dict) -> dict:
+    cells = {}
+    for covenant_key in template["answers"][scenario_id].keys():
+        cell = result.get(covenant_key)
+        if cell:
+            cells[covenant_key] = {
+                "status": cell.get("status"),
+                "actual": cell.get("actual"),
+                "evidence_txn_id": cell.get("evidence_txn_id"),
+            }
+        else:
+            cells[covenant_key] = {"status": None, "actual": None, "evidence_txn_id": None}
+    return cells
+
+
 def main():
+    import concurrent.futures
+    import threading
+
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
         template = json.load(f)
 
@@ -209,54 +229,67 @@ def main():
             for key in needed_keys
         )
 
+    pending = [sid for sid in scenario_ids if not is_complete(sid)]
+    print(f"К обработке: {len(pending)} из {len(scenario_ids)} "
+          f"(остальные уже полностью посчитаны).")
+
+    n_keys = max(1, len(ai.GEMINI_API_KEYS))
+    n_workers = min(n_keys, len(pending)) or 1
+    print(f"Ключей: {n_keys}, потоков: {n_workers}.")
+
+    lock = threading.Lock()
+    stop_flag = threading.Event()  # выставляется, если все ключи разом исчерпаны
+
+    def worker(task_index: int, scenario_id: str):
+        if stop_flag.is_set():
+            return scenario_id, None
+
+        account_id = scenario_to_account.get(scenario_id)
+        key_index = task_index % n_keys
+
+        if not account_id:
+            print(f"  ВНИМАНИЕ: нет account_id для {scenario_id} в леджере, пропуск.")
+            return scenario_id, template["answers"][scenario_id]
+
+        covenant_keys = list(template["answers"][scenario_id].keys())
+        print(f"[ключ #{key_index + 1}] {scenario_id} -> {account_id}: старт")
+        try:
+            result = process_scenario(scenario_id, account_id, covenant_keys, index, ledger,
+                                       key_index=key_index)
+        except ai.AllKeysExhausted as e:
+            print(f"  {scenario_id}: {e}")
+            stop_flag.set()
+            return scenario_id, None
+
+        cells = cells_from_result(template, scenario_id, result)
+        print(f"[ключ #{key_index + 1}] {scenario_id}: готово")
+        return scenario_id, cells
+
     try:
-        for i, scenario_id in enumerate(scenario_ids, 1):
-            if is_complete(scenario_id):
-                # уже посчитано и полностью заполнено в прошлый раз — не тратим токены повторно
-                print(f"[{i}/{len(scenario_ids)}] {scenario_id} — уже готово, пропуск")
-                continue
-
-            account_id = scenario_to_account.get(scenario_id)
-            print(f"[{i}/{len(scenario_ids)}] {scenario_id} -> {account_id}")
-
-            if not account_id:
-                print(f"  ВНИМАНИЕ: нет account_id для {scenario_id} в леджере, пропуск.")
-                submission["answers"][scenario_id] = template["answers"][scenario_id]
-                save_submission(submission)
-                continue
-
-            covenant_keys = list(template["answers"][scenario_id].keys())
-            result = process_scenario(scenario_id, account_id, covenant_keys, index, ledger)
-
-            cells = {}
-            for covenant_key in template["answers"][scenario_id].keys():
-                cell = result.get(covenant_key)
-                if cell:
-                    cells[covenant_key] = {
-                        "status": cell.get("status"),
-                        "actual": cell.get("actual"),
-                        "evidence_txn_id": cell.get("evidence_txn_id"),
-                    }
-                else:
-                    cells[covenant_key] = {"status": None, "actual": None, "evidence_txn_id": None}
-            submission["answers"][scenario_id] = cells
-
-            # сохраняем после каждого заёмщика — не потеряем прогресс
-            save_submission(submission)
-
-    except ai.AllKeysExhausted as e:
-        print(f"\nОстановка: {e}")
-        print(f"Прогресс сохранён в {OUTPUT_PATH} "
-              f"({len(submission['answers'])}/{len(scenario_ids)} заёмщиков готово). "
-              f"Добавьте новый ключ в GEMINI_API_KEYS и запустите скрипт снова — "
-              f"уже готовые заёмщики не будут пересчитываться.")
-        return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
+            futures = {
+                executor.submit(worker, i, sid): sid
+                for i, sid in enumerate(pending)
+            }
+            for future in concurrent.futures.as_completed(futures):
+                scenario_id, cells = future.result()
+                if cells is None:
+                    continue
+                with lock:
+                    submission["answers"][scenario_id] = cells
+                    save_submission(submission)
     except KeyboardInterrupt:
         print(f"\nПрервано пользователем. Прогресс сохранён в {OUTPUT_PATH} "
               f"({len(submission['answers'])}/{len(scenario_ids)} заёмщиков готово).")
         return
 
-    print(f"\nГотово -> {OUTPUT_PATH} (все {len(scenario_ids)} заёмщиков)")
+    done = len(submission["answers"])
+    if stop_flag.is_set():
+        print(f"\nОстановка: закончились токены на всех ключах. "
+              f"Прогресс сохранён в {OUTPUT_PATH} ({done}/{len(scenario_ids)}). "
+              f"Добавьте новый ключ в GEMINI_API_KEYS и запустите скрипт снова.")
+    else:
+        print(f"\nГотово -> {OUTPUT_PATH} ({done}/{len(scenario_ids)} заёмщиков)")
 
 
 if __name__ == "__main__":
