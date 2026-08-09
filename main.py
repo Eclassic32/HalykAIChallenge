@@ -79,7 +79,6 @@ def docs_for_account(index: dict, account_id: str) -> list[dict]:
     for fname, meta in index.items():
         if account_id in meta.get("accounts", []):
             docs.append({"filename": fname, **meta})
-    # договоры и KYC — вперёд, потом аудит, потом прочее
     order = {"loan_agreement": 0, "kyc_dossier": 1, "audit_note": 2, "other": 3}
     docs.sort(key=lambda d: order.get(d["doc_type"], 9))
     return docs
@@ -134,6 +133,11 @@ def process_scenario(scenario_id: str, account_id: str, index: dict, ledger: pd.
         return {}
 
 
+def save_submission(submission: dict):
+    with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
+        json.dump(submission, f, ensure_ascii=False, indent=2)
+
+
 def main():
     with open(TEMPLATE_PATH, "r", encoding="utf-8") as f:
         template = json.load(f)
@@ -144,42 +148,65 @@ def main():
 
     index = load_index()
 
-    submission = {
-        "team": TEAM_NAME,
-        "contact_email": CONTACT_EMAIL,
-        "model": MODEL_NAME_FOR_SUBMISSION,
-        "answers": {},
-    }
+    if OUTPUT_PATH.exists():
+        with open(OUTPUT_PATH, "r", encoding="utf-8") as f:
+            submission = json.load(f)
+        print(f"Найден существующий {OUTPUT_PATH}, продолжаю с того места.")
+    else:
+        submission = {
+            "team": TEAM_NAME,
+            "contact_email": CONTACT_EMAIL,
+            "model": MODEL_NAME_FOR_SUBMISSION,
+            "answers": {},
+        }
 
     scenario_ids = list(template["answers"].keys())
-    for i, scenario_id in enumerate(scenario_ids, 1):
-        account_id = scenario_to_account.get(scenario_id)
-        print(f"[{i}/{len(scenario_ids)}] {scenario_id} -> {account_id}")
 
-        if not account_id:
-            print(f"  ВНИМАНИЕ: нет account_id для {scenario_id} в леджере, пропуск.")
-            submission["answers"][scenario_id] = template["answers"][scenario_id]
-            continue
+    try:
+        for i, scenario_id in enumerate(scenario_ids, 1):
+            if scenario_id in submission["answers"]:
+                print(f"[{i}/{len(scenario_ids)}] {scenario_id} — уже готово, пропуск")
+                continue
 
-        result = process_scenario(scenario_id, account_id, index, ledger)
+            account_id = scenario_to_account.get(scenario_id)
+            print(f"[{i}/{len(scenario_ids)}] {scenario_id} -> {account_id}")
 
-        cells = {}
-        for covenant_key in template["answers"][scenario_id].keys():
-            cell = result.get(covenant_key)
-            if cell:
-                cells[covenant_key] = {
-                    "status": cell.get("status"),
-                    "actual": cell.get("actual"),
-                    "evidence_txn_id": cell.get("evidence_txn_id"),
-                }
-            else:
-                cells[covenant_key] = {"status": None, "actual": None, "evidence_txn_id": None}
-        submission["answers"][scenario_id] = cells
+            if not account_id:
+                print(f"  ВНИМАНИЕ: нет account_id для {scenario_id} в леджере, пропуск.")
+                submission["answers"][scenario_id] = template["answers"][scenario_id]
+                save_submission(submission)
+                continue
 
-    with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
-        json.dump(submission, f, ensure_ascii=False, indent=2)
+            result = process_scenario(scenario_id, account_id, index, ledger)
 
-    print(f"\nГотово -> {OUTPUT_PATH}")
+            cells = {}
+            for covenant_key in template["answers"][scenario_id].keys():
+                cell = result.get(covenant_key)
+                if cell:
+                    cells[covenant_key] = {
+                        "status": cell.get("status"),
+                        "actual": cell.get("actual"),
+                        "evidence_txn_id": cell.get("evidence_txn_id"),
+                    }
+                else:
+                    cells[covenant_key] = {"status": None, "actual": None, "evidence_txn_id": None}
+            submission["answers"][scenario_id] = cells
+
+            save_submission(submission)
+
+    except ai.AllKeysExhausted as e:
+        print(f"\nОстановка: {e}")
+        print(f"Прогресс сохранён в {OUTPUT_PATH} "
+              f"({len(submission['answers'])}/{len(scenario_ids)} заёмщиков готово). "
+              f"Добавьте новый ключ в GEMINI_API_KEYS и запустите скрипт снова — "
+              f"уже готовые заёмщики не будут пересчитываться.")
+        return
+    except KeyboardInterrupt:
+        print(f"\nПрервано пользователем. Прогресс сохранён в {OUTPUT_PATH} "
+              f"({len(submission['answers'])}/{len(scenario_ids)} заёмщиков готово).")
+        return
+
+    print(f"\nГотово -> {OUTPUT_PATH} (все {len(scenario_ids)} заёмщиков)")
 
 
 if __name__ == "__main__":

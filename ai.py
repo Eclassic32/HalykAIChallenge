@@ -1,7 +1,3 @@
-"""Единая точка входа к LLM для проекта: chat(prompt, files=...).
-
-Backend — Google Gemini API.
-"""
 import os
 from pathlib import Path
 
@@ -14,19 +10,28 @@ import search
 load_dotenv()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+_raw_keys = os.environ.get("GEMINI_API_KEYS", "")
+GEMINI_API_KEYS = [k.strip() for k in _raw_keys.split(",") if k.strip()] or (
+    [GEMINI_API_KEY] if GEMINI_API_KEY else []
+)
 GEMINI_MODEL_NAME = os.environ.get("GEMINI_MODEL_NAME", "gemini-3-flash-preview")
 
-_client = None
+_clients = None
+_current_key_index = 0
 
 
-def get_client():
-    global _client
-    if _client is None:
-        if not GEMINI_API_KEY:
-            raise RuntimeError("GEMINI_API_KEY не задан в .env")
+class AllKeysExhausted(RuntimeError):
+    """Все доступные API-ключи упёрлись в квоту (429)."""
+
+
+def get_clients():
+    global _clients
+    if _clients is None:
+        if not GEMINI_API_KEYS:
+            raise RuntimeError("Ни один GEMINI_API_KEY / GEMINI_API_KEYS не задан в .env")
         from google import genai
-        _client = genai.Client(api_key=GEMINI_API_KEY)
-    return _client
+        _clients = [genai.Client(api_key=k) for k in GEMINI_API_KEYS]
+    return _clients
 
 
 # ---------------------------------------------------------------------------
@@ -37,9 +42,10 @@ def extract_pdf_text(path: Path) -> str:
     """Сначала пробуем текстовый слой pymupdf, если пусто/мало — докидываем OCR."""
     text = search.extract_text_from_pdf(path)
 
-    images = ocr.get_img_from_PDF(path)
-    ocr_text = " ".join(ocr.OCR_image(img) for img in images)
-    text = f"{text}\n{ocr_text}".strip()
+    if len(text.strip()) < 20: 
+        images = ocr.get_img_from_PDF(path)
+        ocr_text = " ".join(ocr.OCR_image(img) for img in images)
+        text = f"{text}\n{ocr_text}".strip()
 
     return text
 
@@ -89,10 +95,16 @@ def chat(prompt: str, files=None, system: str = None,
 
     files — список путей к .pdf/.csv/.txt файлам, чьё содержимое будет
     вставлено в промпт перед вопросом пользователя.
-    """
-    from google.genai import types
 
-    client = get_client()
+    Если у текущего ключа кончилась квота (429 RESOURCE_EXHAUSTED),
+    автоматически пробует следующий ключ из GEMINI_API_KEYS. Если исчерпаны
+    все — поднимает AllKeysExhausted.
+    """
+    global _current_key_index
+    from google.genai import types
+    from google.genai.errors import ClientError
+
+    clients = get_clients()
     user_content = _build_user_content(prompt, files)
 
     config = types.GenerateContentConfig(
@@ -102,12 +114,28 @@ def chat(prompt: str, files=None, system: str = None,
     if system:
         config.system_instruction = system
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL_NAME,
-        contents=user_content,
-        config=config,
+    n = len(clients)
+    last_error = None
+    for attempt in range(n):
+        idx = (_current_key_index + attempt) % n
+        try:
+            response = clients[idx].models.generate_content(
+                model=GEMINI_MODEL_NAME,
+                contents=user_content,
+                config=config,
+            )
+            _current_key_index = idx 
+            return response.text
+        except ClientError as e:
+            is_quota_error = getattr(e, "code", None) == 429 or "RESOURCE_EXHAUSTED" in str(e)
+            if not is_quota_error:
+                raise
+            last_error = e
+            print(f"Ключ #{idx + 1}/{n} исчерпал квоту, пробую следующий...")
+
+    raise AllKeysExhausted(
+        f"Все {n} ключ(а/ей) исчерпали квоту. Последняя ошибка: {last_error}"
     )
-    return response.text
 
 
 if __name__ == "__main__":
